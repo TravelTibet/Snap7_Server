@@ -1,0 +1,82 @@
+"""
+@Project ：Snap7 Server
+@File    ：main.py
+@Author  ：XiName
+@Date    ：2026/8/1 16:09
+
+Snap7 服务器主入口 - 配置文件驱动的 PLC 内存监控。
+"""
+
+import sys
+import time
+
+from snap7 import Server
+
+from config import CONFIG_FILE, load_config, siemens_addr
+from plc_monitor import PLCMonitor
+
+
+def main():
+    print("=" * 60)
+    print("  Snap7 Server - PLC 内存监控 (配置文件驱动)")
+    print("=" * 60)
+
+    cfg = load_config(CONFIG_FILE)
+    items = cfg["items"]
+
+    print(f"\n配置文件: {CONFIG_FILE}")
+    print(f"监控项数: {len(items)}")
+    for it in items:
+        area = it["area"].upper()
+        dt = it["data_type"].upper()
+        addr = siemens_addr(area, it.get("db_number", 0), it["byte_offset"],
+                            it.get("bit_offset", 0), dt)
+        print(f"  - {it['name']}: {addr}")
+
+    server = Server(log=False)
+    monitor = PLCMonitor(server, poll_interval=cfg.get("poll_interval", 0.5))
+
+    monitor.register_from_config(items,
+                                 m_size=cfg.get("m_size", 0),
+                                 db_size=cfg.get("db_size", 0))
+    monitor.setup_reset_rules(cfg.get("reset_rules", []))
+
+    plc_ip = cfg.get("plc_ip", "0.0.0.0")
+    plc_port = cfg.get("plc_port", 102)
+    try:
+        server.start_to(plc_ip, plc_port)
+        print(f"\n[启动] S7 服务器已在 {plc_ip}:{plc_port} 运行。")
+    except Exception as e:
+        print(f"[错误] 服务器启动失败: {e}")
+        return
+
+    monitor.start()
+
+    if "--console" in sys.argv:
+        print("按 Ctrl+C 停止服务器...\n")
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("\n[退出] 正在停止...")
+        finally:
+            monitor.stop()
+            server.stop()
+            print("[退出] 服务器已关闭。")
+    else:
+        from gui import MonitorGUI
+        print("\n[GUI] 启动图形界面...")
+        gui = MonitorGUI(monitor, plc_ip, plc_port)
+        try:
+            gui.run()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            gui.stop()
+            monitor.stop()
+            server.stop()
+            print("[退出] 服务器已关闭。")
+
+
+if __name__ == "__main__":
+    main()
