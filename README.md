@@ -1,11 +1,12 @@
-﻿# Snap7 Server - PLC 内存监控
+﻿# Snap7 Server - 模拟西门子Snap7服务端
 
-在 PC 上模拟西门子 S7-200 PLC 服务器，通过 `monitor_config.json` 配置监控 V 区和 M 区的变量。启动时打印所有配置项的初始值，运行时自动检测并输出变化。
+在 PC 上模拟西门子 S7-200 PLC 服务器，通过 `monitor_config.json` 配置监控 V 区和 M 区的变量。
+启动时打印所有配置项的初始值，运行时自动检测并输出变化。
 
 ## 环境要求
 
-- Python 3.10+
-- `pip install python-snap7`
+- Python 3.12
+- 依赖列表见 [requirements.txt](requirements.txt)，执行 `pip install -r requirements.txt` 安装
 
 ## 快速开始
 
@@ -26,19 +27,18 @@ Snap7 Server/
 ├── logger.py              # 日志导出工具
 ├── monitor_config.json    # 监控配置文件
 ├── README.md
-├── .venv/                 # Python 虚拟环境
 └── log/                   # 日志导出目录（运行时自动生成）
 ```
 
 ### 各模块职责
 
-| 文件 | 职责 |
-|---|---|
-| `main.py` | 入口：加载配置 → 启动 Server → 启动 Monitor → 启动 GUI/Console |
-| `config.py` | `DATA_TYPE_INFO`（Bit/Byte/Word/DWord 的编解码）、`siemens_addr()`、`load_config()` |
-| `plc_monitor.py` | `PLCMonitor` 类：注册内存块、后台轮询、快照比较、复位规则 |
-| `gui.py` | `MonitorGUI` 类：tkinter 窗口、变量表格、日志显示、导出按钮 |
-| `logger.py` | `export_log()` 函数：将日志写入 `./log/` 目录 |
+| 文件               | 职责                                                                          |
+|------------------|-----------------------------------------------------------------------------|
+| `main.py`        | 入口：加载配置 → 启动 Server → 启动 Monitor → 启动 GUI/Console                           |
+| `config.py`      | `DATA_TYPE_INFO`（Bit/Byte/Word/DWord 的编解码）、`siemens_addr()`、`load_config()` |
+| `plc_monitor.py` | `PLCMonitor` 类：注册内存块、后台轮询、快照比较、复位规则                                         |
+| `gui.py`         | `MonitorGUI` 类：tkinter 窗口、变量表格、日志显示、导出按钮                                    |
+| `logger.py`      | `export_log()` 函数：将日志写入 `./log/` 目录                                         |
 
 ## PLC IP 设置
 
@@ -53,20 +53,6 @@ C++ 客户端和 Python 服务器在同一台 PC 上运行：
 ```
 
 C++ 客户端连接 `127.0.0.1:102`。
-
-### 模拟真实 PLC（替换现有 PLC 做测试）
-
-如果要让服务器跑在 PLC 的 IP 上（例如 `192.168.2.1`），需要先把 PLC 断电，然后把该 IP 添加到 PC 网卡：
-
-```powershell
-# 查看网卡
-Get-NetAdapter
-
-# 添加第二 IP（以 "以太网" 为例，请替换为实际网卡名）
-New-NetIPAddress -InterfaceAlias "以太网" -IPAddress 192.168.2.1 -PrefixLength 24
-```
-
-> **注意**：如果 PLC 仍在线，Windows 会检测到 IP 冲突并将该 IP 置为 Tentative 状态，无法绑定。
 
 ### 局域网内测试
 
@@ -87,58 +73,77 @@ C++ 客户端连 `192.168.0.27:102`。
 
 ### 顶层字段
 
-| 字段 | 类型 | 默认 | 说明 |
-|---|---|---|---|
-| `plc_ip` | string | `"0.0.0.0"` | 服务器监听 IP |
-| `plc_port` | number | `102` | S7 协议端口（西门子标准） |
-| `poll_interval` | number | `0.5` | 监控轮询间隔（秒） |
-| `m_size` | number | `0` | M 区最小字节数，若 items 需求更大则取较大值 |
-| `db_size` | number | `0` | 每个 DB 块的最小字节数，同上 |
-| `items` | array | `[]` | 监控项列表 |
-| `init_values` | array | `[]` | 启动初值列表，启动时写入指定变量 |
-| `reset_rules` | array | `[]` | 复位规则列表 |
+| 字段              | 类型     | 默认          | 说明                         |
+|-----------------|--------|-------------|----------------------------|
+| `plc_ip`        | string | `"0.0.0.0"` | 服务器监听 IP                   |
+| `plc_port`      | number | `102`       | S7 协议端口（西门子标准）             |
+| `poll_interval` | number | `0.5`       | 监控轮询间隔（秒）                  |
+| `m_size`        | number | `0`         | M 区最小字节数，若 items 需求更大则取较大值 |
+| `db_size`       | number | `0`         | 每个 DB 块的最小字节数，同上           |
+| `items`         | array  | `[]`        | 监控项列表                      |
+| `init_values`   | array  | `[]`        | 启动初值列表，启动时写入指定变量           |
+| `reset_rules`   | array  | `[]`        | 复位规则列表                     |
 
 ### items 字段
 
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | string | 是 | 变量名称，显示用 |
-| `area` | string | 是 | `"M"` 或 `"V"` |
-| `db_number` | number | V 区必填 | DB 块编号，模拟 S7-200 全部设为 `1` |
-| `byte_offset` | number | 是 | 起始字节偏移，即西门子地址中的数字部分 |
-| `bit_offset` | number | Bit 必填 | 位偏移 (0~7)，仅 `data_type: "Bit"` 需要 |
-| `data_type` | string | 是 | `"Bit"` / `"Byte"` / `"WORD"` / `"DWORD"` （大小写不敏感） |
+| 字段            | 类型     | 必填     | 说明                                                 |
+|---------------|--------|--------|----------------------------------------------------|
+| `name`        | string | 是      | 变量名称，显示用                                           |
+| `area`        | string | 是      | `"M"` 或 `"V"`                                      |
+| `db_number`   | number | V 区必填  | DB 块编号，模拟 S7-200 全部设为 `1`                          |
+| `byte_offset` | number | 是      | 起始字节偏移，即西门子地址中的数字部分                                |
+| `bit_offset`  | number | Bit 必填 | 位偏移 (0~7)，仅 `data_type: "Bit"` 需要                  |
+| `data_type`   | string | 是      | `"Bit"` / `"Byte"` / `"WORD"` / `"DWORD"` （大小写不敏感） |
 
 ### init_values 字段
 
 启动时向指定变量写入初值（在保存初始快照之前执行，因此不会触发变化事件）。字段结构与 items 相同，另加 `value`：
 
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `area` | string | 是 | `"M"` 或 `"V"` |
-| `db_number` | number | V 区必填 | DB 块编号 |
-| `byte_offset` | number | 是 | 起始字节偏移 |
-| `bit_offset` | number | Bit 必填 | 位偏移 (0~7) |
-| `data_type` | string | 是 | `"Bit"` / `"Byte"` / `"WORD"` / `"DWORD"` |
-| `value` | number | 是 | 初值（Bit 填 0/1，其余填数值） |
+| 字段            | 类型     | 必填     | 说明                                        |
+|---------------|--------|--------|-------------------------------------------|
+| `area`        | string | 是      | `"M"` 或 `"V"`                             |
+| `db_number`   | number | V 区必填  | DB 块编号                                    |
+| `byte_offset` | number | 是      | 起始字节偏移                                    |
+| `bit_offset`  | number | Bit 必填 | 位偏移 (0~7)                                 |
+| `data_type`   | string | 是      | `"Bit"` / `"Byte"` / `"WORD"` / `"DWORD"` |
+| `value`       | number | 是      | 初值（Bit 填 0/1，其余填数值）                       |
 
 ```json
 "init_values": [
-  {"area": "M", "byte_offset":  5, "bit_offset": 2, "data_type": "Bit",   "value": 0},
-  {"area": "V", "db_number":    1, "byte_offset": 150, "data_type": "DWORD", "value": 1000}
+{
+"area": "M",
+"byte_offset": 0,
+"bit_offset": 4,
+"data_type": "Bit",
+"value": 1
+},
+{
+"area": "M",
+"byte_offset": 5,
+"bit_offset": 2,
+"data_type": "Bit",
+"value": 0
+},
+{
+"area": "V",
+"db_number": 1,
+"byte_offset": 150,
+"data_type": "DWORD",
+"value": 1000
+}
 ]
 ```
 
 ### 西门子寻址对照
 
-`byte_offset` 直接对应西门子地址中的数字：
+`byte_offset` 直接对应西门子地址中的数字（以V区为例，M区同理）：
 
-| 配置写法 | 西门子地址 | 含义 | 字节范围 |
-|---|---|---|---|
-| `byte_offset: 0, bit_offset: 0, data_type: "Bit"` | V0.0 / M0.0 | 字节 0 的第 0 位 | 1 字节 |
-| `byte_offset: 1, data_type: "Byte"` | VB1 / MB1 | 字节 1 | 1 字节 |
-| `byte_offset: 2, data_type: "WORD"` | VW2 / MW2 | 字节 2 开始的 2 字节 | VB2+VB3 |
-| `byte_offset: 4, data_type: "DWORD"` | VD4 / MD4 | 字节 4 开始的 4 字节 | VW4+VW6 |
+| 配置写法                                              | 西门子地址 | 含义              | 字节范围      |
+|---------------------------------------------------|-------|-----------------|-----------|
+| `byte_offset: 0, bit_offset: 0, data_type: "Bit"` | V0.0  | V区字节 0 的第 0 位   | VB0（1 字节） |
+| `byte_offset: 1, data_type: "Byte"`               | VB1   | V区字节 1          | VB0（1 字节） |
+| `byte_offset: 2, data_type: "WORD"`               | VW2   | V区字节 2 开始的 2 字节 | VB2~VB3   |
+| `byte_offset: 4, data_type: "DWORD"`              | VD4   | V区字节 4 开始的 4 字节 | VB4~VB7   |
 
 ### 配置示例
 
@@ -147,23 +152,76 @@ C++ 客户端连 `192.168.0.27:102`。
   "plc_ip": "127.0.0.1",
   "plc_port": 102,
   "poll_interval": 0.5,
-
   "m_size": 32,
   "db_size": 2000,
-
   "items": [
-    {"name": "启动信号",     "area": "M", "byte_offset":  0, "bit_offset": 0, "data_type": "Bit"},
-    {"name": "急停信号",     "area": "M", "byte_offset":  0, "bit_offset": 1, "data_type": "Bit"},
-    {"name": "运行状态",     "area": "M", "byte_offset":  1, "data_type": "Byte"},
-    {"name": "温度高字节",   "area": "M", "byte_offset":  2, "data_type": "Byte"},
-    {"name": "复位标志位",   "area": "M", "byte_offset":  5, "bit_offset": 2, "data_type": "Bit"},
-    {"name": "产量计数",     "area": "V", "db_number":    1, "byte_offset":  0, "data_type": "DWORD"},
-    {"name": "速度设定",     "area": "V", "db_number":    1, "byte_offset":  4, "data_type": "WORD"},
-    {"name": "状态字",       "area": "V", "db_number":    1, "byte_offset":  6, "data_type": "WORD"},
-    {"name": "VD150预设值",  "area": "V", "db_number":    1, "byte_offset": 150, "data_type": "DWORD"},
-    {"name": "配方编号",     "area": "V", "db_number":    2, "byte_offset":  0, "data_type": "WORD"}
+    {
+      "name": "换卷标志位",
+      "area": "M",
+      "byte_offset": 0,
+      "bit_offset": 4,
+      "data_type": "Bit"
+    },
+    {
+      "name": "定量计数复位标志位",
+      "area": "M",
+      "byte_offset": 5,
+      "bit_offset": 2,
+      "data_type": "Bit"
+    },
+    {
+      "name": "定量计数预设值",
+      "area": "V",
+      "db_number": 1,
+      "byte_offset": 150,
+      "data_type": "DWORD"
+    }
+  ],
+  "init_values": [
+    {
+      "area": "M",
+      "byte_offset": 0,
+      "bit_offset": 4,
+      "data_type": "Bit",
+      "value": 1
+    },
+    {
+      "area": "M",
+      "byte_offset": 5,
+      "bit_offset": 2,
+      "data_type": "Bit",
+      "value": 0
+    },
+    {
+      "area": "V",
+      "db_number": 1,
+      "byte_offset": 150,
+      "data_type": "DWORD",
+      "value": 1000
+    }
+  ],
+  "reset_rules": [
+    {
+      "trigger": {
+        "area": "M",
+        "byte_offset": 5,
+        "bit_offset": 2,
+        "data_type": "Bit"
+      },
+      "condition": 1,
+      "targets": [
+        {
+          "area": "M",
+          "byte_offset": 5,
+          "bit_offset": 2,
+          "data_type": "Bit",
+          "value": 0
+        }
+      ]
+    }
   ]
 }
+
 ```
 
 ## 运行效果
@@ -233,9 +291,4 @@ C++ 客户端连 `192.168.0.27:102`。
 3. **`byte_offset` 对应西门子地址中的数字**。例如 VD150 的 `byte_offset` 为 150，不是 0。
 4. **Bit 类型必须填 `bit_offset`**（0~7），Byte/Word/DWord 不需要。
 5. **大端序**：S7 协议使用 Big-Endian，WORD 和 DWORD 解码时已自动处理。
-6. **C++ Snap7 客户端连 S7-200 SMART 需要设置连接类型**：
-   ```cpp
-   Client.SetConnectionType(3);  // PG
-   Client.ConnectTo("127.0.0.1", 0, 1);  // rack=0, slot=1
-   ```
-7. **S7-200 SMART 需要在 STEP 7-MicroWIN SMART 中启用 PUT/GET 访问权限**（仅连真实 PLC 时需要）。
+
