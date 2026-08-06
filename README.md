@@ -1,7 +1,12 @@
-﻿# Snap7 Server - 模拟西门子Snap7服务端
+﻿# S7VirtualPLC - 模拟西门子Snap7服务端
 
-在 PC 上模拟西门子 S7-200 PLC 服务器，通过 `monitor_config.json` 配置监控 V 区和 M 区的变量。
-启动时打印所有配置项的初始值，运行时自动检测并输出变化。
+一个基于 Snap7 的西门子 S7 PLC 模拟服务器，用于没有真实 PLC 环境时测试 SCADA、HMI、MES 和工业软件通信。
+启动时打印所有配置项的初始值，运行时自动检测并输出变化，可以导出日志方便调试。
+
+## 运行窗口示例
+
+![ui.png](pic/example/ui.png)
+
 
 ## 环境要求
 
