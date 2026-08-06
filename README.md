@@ -1,4 +1,5 @@
 ﻿# Snap7 Server - 模拟西门子Snap7服务端
+[![CodeQL](https://github.com/TravelTibet/Snap7_Server/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/TravelTibet/Snap7_Server/actions/workflows/github-code-scanning/codeql)
 
 在 PC 上模拟西门子 S7-200 PLC 服务器，通过 `monitor_config.json` 配置监控 V 区和 M 区的变量。
 启动时打印所有配置项的初始值，运行时自动检测并输出变化。
