@@ -13,12 +13,18 @@
 
 import json
 import struct
+import sys
 from pathlib import Path
 
 # ============================================================
-# 配置文件路径
+# 配置文件路径（兼容 PyInstaller 打包）
 # ============================================================
-CONFIG_FILE = Path(__file__).parent / "monitor_config.json"
+if getattr(sys, 'frozen', False):
+    BASE_DIR = Path(sys.executable).parent
+else:
+    BASE_DIR = Path(__file__).parent
+
+CONFIG_FILE = BASE_DIR / "monitor_config.json"
 
 # ============================================================
 # 数据类型定义：每种类型的 字节数 + decode/encode + 格式化
@@ -113,6 +119,19 @@ def load_config(path: Path) -> dict:
         bit_off = item.get("bit_offset", 0)
         if not (0 <= bit_off <= 7):
             raise ValueError(f"bit_offset 必须在 0~7 之间，当前 {bit_off}")
+
+    # 校验 init_values（启动初值，结构同 reset targets）
+    for init in cfg.get("init_values", []):
+        area = init.get("area", "").upper()
+        if area not in ("M", "V"):
+            raise ValueError(f"无效的 init area '{init.get('area')}'，只支持 'M' 或 'V'")
+        if area == "V" and "db_number" not in init:
+            raise ValueError("V 区 init_value 必须包含 'db_number'")
+        dt = init.get("data_type", "").upper()
+        if dt not in DATA_TYPE_INFO:
+            raise ValueError(f"不支持的数据类型 '{dt}'，支持: {list(DATA_TYPE_INFO.keys())}")
+        if dt == "BIT" and "bit_offset" not in init:
+            raise ValueError(f"Bit 类型 init_value 必须包含 'bit_offset' (0~7)")
 
     # 校验 reset_rules
     for rule in cfg.get("reset_rules", []):

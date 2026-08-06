@@ -48,8 +48,11 @@ class PLCMonitor:
     # ------------------------------------------------------------------
     # 注册阶段
     # ------------------------------------------------------------------
-    def register_from_config(self, items: list[dict], m_size: int = 0, db_size: int = 0):
+    def register_from_config(self, items: list[dict], m_size: int = 0, db_size: int = 0,
+                             init_values: list[dict] | None = None):
         """根据配置项自动计算所需内存块，注册并保存初始快照。"""
+        init_values = init_values or []
+
         # Step 1: 为每个 item 计算它覆盖的字节范围，并生成西门子地址标签
         processed = []
         for item in items:
@@ -89,6 +92,13 @@ class PLCMonitor:
             needed_end = it["byte_offset"] + it["size"]
             groups[key] = max(groups.get(key, 0), needed_end)
 
+        # 初值目标地址也纳入分组，确保对应区域被注册且大小足够
+        for init in init_values:
+            area, index, dt_info = self._resolve_area(init)
+            key = (area, index)
+            needed_end = init["byte_offset"] + dt_info["size"]
+            groups[key] = max(groups.get(key, 0), needed_end)
+
         for (area, index) in groups:
             if area == SrvArea.MK and m_size > 0:
                 groups[(area, index)] = max(groups[(area, index)], m_size)
@@ -105,8 +115,25 @@ class PLCMonitor:
             self._snapshots[(area, index)] = bytearray(data)
             print(f"  [注册] {area_name}  大小: {total_size} 字节  (内部 index={index})")
 
+        # Step 3.5: 应用启动初值（在保存快照之前，避免启动时触发变化事件）
+        if init_values:
+            print("\n>>> 应用启动初值...")
+            for init in init_values:
+                self._apply_init_value(init)
+
         # Step 4: 显示初始值
         self._print_initial_values()
+
+    def _apply_init_value(self, init: dict):
+        """将配置的启动初值写入已注册的内存块"""
+        area_key, index, dt_info = self._resolve_area(init)
+        data = self._area_blocks[(area_key, index)]
+        addr = siemens_addr(init["area"].upper(), init.get("db_number", 0),
+                            init["byte_offset"], init.get("bit_offset", 0),
+                            init["data_type"].upper())
+        value = init.get("value", 0)
+        dt_info["encode"](data, init["byte_offset"], init.get("bit_offset", 0), value)
+        print(f"  [初值] {addr} = {dt_info['fmt_val'](value)}")
 
     def setup_reset_rules(self, rules: list[dict]):
         """解析复位规则，转换为内部结构。"""

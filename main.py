@@ -1,4 +1,4 @@
-"""
+﻿"""
 @Project ：Snap7 Server
 @File    ：main.py
 @Author  ：XiName
@@ -9,6 +9,8 @@ Snap7 服务器主入口 - 配置文件驱动的 PLC 内存监控。
 
 import sys
 import time
+import traceback
+from pathlib import Path
 
 from snap7 import Server
 
@@ -38,7 +40,8 @@ def main():
 
     monitor.register_from_config(items,
                                  m_size=cfg.get("m_size", 0),
-                                 db_size=cfg.get("db_size", 0))
+                                 db_size=cfg.get("db_size", 0),
+                                 init_values=cfg.get("init_values", []))
     monitor.setup_reset_rules(cfg.get("reset_rules", []))
 
     plc_ip = cfg.get("plc_ip", "0.0.0.0")
@@ -79,4 +82,17 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        err_msg = traceback.format_exc()
+        print(err_msg)
+
+        # 写入 error.log，方便双击 exe 时也能保留错误信息
+        log_path = Path(sys.executable).parent / "error.log"
+        try:
+            with open(log_path, "w", encoding="utf-8") as f:
+                f.write(err_msg)
+            print(f"\n错误已写入: {log_path}")
+        except Exception:
+            pass

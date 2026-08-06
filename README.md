@@ -95,6 +95,8 @@ C++ 客户端连 `192.168.0.27:102`。
 | `m_size` | number | `0` | M 区最小字节数，若 items 需求更大则取较大值 |
 | `db_size` | number | `0` | 每个 DB 块的最小字节数，同上 |
 | `items` | array | `[]` | 监控项列表 |
+| `init_values` | array | `[]` | 启动初值列表，启动时写入指定变量 |
+| `reset_rules` | array | `[]` | 复位规则列表 |
 
 ### items 字段
 
@@ -106,6 +108,26 @@ C++ 客户端连 `192.168.0.27:102`。
 | `byte_offset` | number | 是 | 起始字节偏移，即西门子地址中的数字部分 |
 | `bit_offset` | number | Bit 必填 | 位偏移 (0~7)，仅 `data_type: "Bit"` 需要 |
 | `data_type` | string | 是 | `"Bit"` / `"Byte"` / `"WORD"` / `"DWORD"` （大小写不敏感） |
+
+### init_values 字段
+
+启动时向指定变量写入初值（在保存初始快照之前执行，因此不会触发变化事件）。字段结构与 items 相同，另加 `value`：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `area` | string | 是 | `"M"` 或 `"V"` |
+| `db_number` | number | V 区必填 | DB 块编号 |
+| `byte_offset` | number | 是 | 起始字节偏移 |
+| `bit_offset` | number | Bit 必填 | 位偏移 (0~7) |
+| `data_type` | string | 是 | `"Bit"` / `"Byte"` / `"WORD"` / `"DWORD"` |
+| `value` | number | 是 | 初值（Bit 填 0/1，其余填数值） |
+
+```json
+"init_values": [
+  {"area": "M", "byte_offset":  5, "bit_offset": 2, "data_type": "Bit",   "value": 0},
+  {"area": "V", "db_number":    1, "byte_offset": 150, "data_type": "DWORD", "value": 1000}
+]
+```
 
 ### 西门子寻址对照
 
