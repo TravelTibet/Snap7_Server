@@ -1,4 +1,5 @@
-﻿# S7VirtualPLC - 模拟西门子Snap7服务端
+# S7VirtualPLC - 模拟西门子Snap7服务端
+[![CodeQL](https://github.com/TravelTibet/Snap7_Server/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/TravelTibet/Snap7_Server/actions/workflows/github-code-scanning/codeql)
 
 一个基于 Snap7 的西门子 S7 PLC 模拟服务器，用于没有真实 PLC 环境时测试 SCADA、HMI、MES 和工业软件通信。
 启动时打印所有配置项的初始值，运行时自动检测并输出变化，可以导出日志方便调试。
