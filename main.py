@@ -24,7 +24,8 @@ def main():
     print("=" * 60)
 
     cfg = load_config(CONFIG_FILE)
-    items = cfg["items"]
+    items = cfg.get("items", [])
+    reset_rules = cfg.get("reset_rules", [])
 
     print(f"\n配置文件: {CONFIG_FILE}")
     print(f"监控项数: {len(items)}")
@@ -41,8 +42,9 @@ def main():
     monitor.register_from_config(items,
                                  m_size=cfg.get("m_size", 0),
                                  db_size=cfg.get("db_size", 0),
-                                 init_values=cfg.get("init_values", []))
-    monitor.setup_reset_rules(cfg.get("reset_rules", []))
+                                 init_values=cfg.get("init_values", []),
+                                 reset_rules=reset_rules)
+    monitor.setup_reset_rules(reset_rules)
 
     plc_ip = cfg.get("plc_ip", "0.0.0.0")
     plc_port = cfg.get("plc_port", 102)
@@ -69,13 +71,12 @@ def main():
     else:
         from gui import MonitorGUI
         print("\n[GUI] 启动图形界面...")
-        gui = MonitorGUI(monitor, plc_ip, plc_port)
         try:
+            gui = MonitorGUI(monitor, plc_ip, plc_port, CONFIG_FILE)
             gui.run()
         except KeyboardInterrupt:
             pass
         finally:
-            gui.stop()
             monitor.stop()
             server.stop()
             print("[退出] 服务器已关闭。")
@@ -89,7 +90,7 @@ if __name__ == "__main__":
         print(err_msg)
 
         # 写入 error.log，方便双击 exe 时也能保留错误信息
-        log_path = Path(sys.executable).parent / "error.log"
+        log_path = Path(sys.executable).parent / "log" / "error.log"
         try:
             with open(log_path, "w", encoding="utf-8") as f:
                 f.write(err_msg)

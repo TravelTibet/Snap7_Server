@@ -9,11 +9,16 @@ PLC 内存监控 GUI 窗口，基于 tkinter。
 import queue
 import tkinter as tk
 from datetime import datetime
+from functools import partial
 from pathlib import Path
-from tkinter import ttk, scrolledtext
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+from snap7.type import SrvArea
+
+from config import CONFIG_FILE, load_config
 from logger import export_log
 from plc_monitor import PLCMonitor
+from point_settings import PointSettingsDialog, ResetSettingsDialog
 
 
 class MonitorGUI:
@@ -28,10 +33,14 @@ class MonitorGUI:
     COLOR_RESET = "#f38ba8"
     COLOR_GREEN = "#a6e3a1"
 
-    def __init__(self, monitor: PLCMonitor, plc_ip: str, plc_port: int):
+    def __init__(self, monitor: PLCMonitor, plc_ip: str, plc_port: int, config_path: Path = CONFIG_FILE):
         self.monitor = monitor
+        self.config_path = config_path
         self._running = True
+        self._poll_after_id: str | None = None
         self._log_lines: list[str] = []
+        documents = Path.home() / "Documents"
+        self._log_export_dir = documents if documents.is_dir() else documents.parent
 
         self.root = tk.Tk()
         self.root.title(f"Snap7 PLC Monitor - {plc_ip}:{plc_port}")
@@ -65,11 +74,20 @@ class MonitorGUI:
             command=self._on_export_log, cursor="hand2")
         self.export_btn.pack(side=tk.RIGHT, padx=12, pady=4)
 
+        settings = (("自动复位", "reset_rules", ResetSettingsDialog),
+                    ("点位设置", "items", PointSettingsDialog))
+        for title, key, dialog in settings:
+            tk.Button(
+                top_frame, text=title, fg=self.COLOR_BG, bg=self.COLOR_ACCENT,
+                font=("Consolas", 9, "bold"), relief=tk.FLAT, padx=8, pady=2,
+                command=partial(self._open_settings, title, key, dialog), cursor="hand2"
+            ).pack(side=tk.RIGHT, padx=(6, 0), pady=4)
+
         # ---- 中间：变量表格 ----
         table_frame = tk.Frame(self.root, bg=self.COLOR_BG)
         table_frame.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
-        columns = ("name", "addr", "type", "value")
+        columns = ("name", "addr", "db", "type", "value")
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings",
                                  height=12, selectmode="none")
 
@@ -89,12 +107,14 @@ class MonitorGUI:
 
         self.tree.heading("name", text="名称")
         self.tree.heading("addr", text="地址")
+        self.tree.heading("db", text="DB 编号")
         self.tree.heading("type", text="类型")
         self.tree.heading("value", text="当前值")
         self.tree.column("name", width=150)
         self.tree.column("addr", width=100)
+        self.tree.column("db", width=75)
         self.tree.column("type", width=60)
-        self.tree.column("value", width=440)
+        self.tree.column("value", width=365)
 
         scrollbar = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
@@ -107,8 +127,9 @@ class MonitorGUI:
         self._changed_tags: dict[str, int] = {}
         for i, it in enumerate(self.monitor.items):
             val_str = self._get_formatted_value(i)
-            item_id = self.tree.insert("", tk.END, values=(it["name"], it["addr"], it["data_type"], val_str),
-                                       tags=(f"row_{i}",))
+            db = it["index"] if it["area"] == SrvArea.DB else ""
+            self.tree.insert("", tk.END, values=(it["name"], it["addr"], db, it["data_type"], val_str),
+                             tags=(f"row_{i}",))
 
         # ---- 底部：日志区域 ----
         bottom_frame = tk.Frame(self.root, bg=self.COLOR_FRAME, height=140)
@@ -160,7 +181,7 @@ class MonitorGUI:
         for iid in list(self._changed_tags.keys()):
             self._changed_tags[iid] -= 1
 
-        self.root.after(100, self._poll_queue)
+        self._poll_after_id = self.root.after(100, self._poll_queue)
 
     def _handle_event(self, event: dict):
         changes = event.get("changes", [])
@@ -183,9 +204,10 @@ class MonitorGUI:
 
         lines: list[str] = []
         if area == "RESET":
-            lines.append(f"[{timestamp}] 复位触发!")
+            title = event.get("reset_title", "复位触发!")
+            lines.append(f"[{timestamp}] {title}")
             self.log_text.insert(tk.END, f"[{timestamp}] ", "info")
-            self.log_text.insert(tk.END, f"复位触发!\n", "reset")
+            self.log_text.insert(tk.END, f"{title}\n", "reset")
             for msg in reset_msgs:
                 lines.append(f"     {msg}")
                 self.log_text.insert(tk.END, f"     {msg}\n", "reset")
@@ -203,17 +225,42 @@ class MonitorGUI:
         self.log_text.see(tk.END)
         self.log_text.configure(state=tk.DISABLED)
 
+    def _open_settings(self, title, key, dialog):
+        try:
+            records = load_config(self.config_path).get(key, [])
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(f"读取{title}失败", str(exc), parent=self.root)
+            return
+
+        if dialog(self.root, self.config_path, records).result:
+            messagebox.showinfo(title, "设置已保存。重新启动程序后生效。", parent=self.root)
+
     def _on_export_log(self):
-        """点击导出按钮"""
-        log_dir = Path(__file__).parent / "log"
-        filepath = export_log(self._log_lines, log_dir)
-        if filepath:
-            ts = datetime.now().strftime("%m-%d %H:%M:%S.%f")[:-3]
-            self.log_text.configure(state=tk.NORMAL)
-            self.log_text.insert(tk.END, f"[{ts}] ", "info")
-            self.log_text.insert(tk.END, f"日志已导出: {filepath}\n", "change")
-            self.log_text.see(tk.END)
-            self.log_text.configure(state=tk.DISABLED)
+        if not self._log_lines:
+            messagebox.showinfo("导出日志", "当前没有可导出的日志。", parent=self.root)
+            return
+
+        selected = filedialog.asksaveasfilename(
+            parent=self.root, title="导出日志", initialdir=str(self._log_export_dir),
+            initialfile=datetime.now().strftime("%Y%m%d_%H%M%S.log"),
+            defaultextension=".log", filetypes=(("日志文件", "*.log"), ("所有文件", "*.*")),
+        )
+        if not selected:
+            return
+        filepath = Path(selected)
+        try:
+            export_log(self._log_lines, filepath)
+        except OSError as exc:
+            messagebox.showerror("导出日志失败", f"无法保存到 {filepath}\n{exc}", parent=self.root)
+            return
+
+        self._log_export_dir = filepath.parent
+        ts = datetime.now().strftime("%m-%d %H:%M:%S.%f")[:-3]
+        self.log_text.configure(state=tk.NORMAL)
+        self.log_text.insert(tk.END, f"[{ts}] ", "info")
+        self.log_text.insert(tk.END, f"日志已导出: {filepath}\n", "change")
+        self.log_text.see(tk.END)
+        self.log_text.configure(state=tk.DISABLED)
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -224,11 +271,14 @@ class MonitorGUI:
 
     def _on_close(self):
         self._running = False
+        if self._poll_after_id is not None:
+            self.root.after_cancel(self._poll_after_id)
+            self._poll_after_id = None
         self.root.destroy()
 
     def stop(self):
         self._running = False
         try:
-            self.root.after(0, self.root.destroy)
+            self.root.after(0, self._on_close)
         except Exception:
             pass

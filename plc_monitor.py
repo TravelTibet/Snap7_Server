@@ -14,7 +14,7 @@ from datetime import datetime
 from snap7 import Server
 from snap7.type import SrvArea
 
-from config import CONFIG_FILE, DATA_TYPE_INFO, load_config, siemens_addr
+from config import DATA_TYPE_INFO, other_reset_targets, siemens_addr
 
 
 class PLCMonitor:
@@ -49,7 +49,8 @@ class PLCMonitor:
     # 注册阶段
     # ------------------------------------------------------------------
     def register_from_config(self, items: list[dict], m_size: int = 0, db_size: int = 0,
-                             init_values: list[dict] | None = None):
+                             init_values: list[dict] | None = None,
+                             reset_rules: list[dict] | None = None):
         """根据配置项自动计算所需内存块，注册并保存初始快照。"""
         init_values = init_values or []
 
@@ -92,11 +93,15 @@ class PLCMonitor:
             needed_end = it["byte_offset"] + it["size"]
             groups[key] = max(groups.get(key, 0), needed_end)
 
-        # 初值目标地址也纳入分组，确保对应区域被注册且大小足够
-        for init in init_values:
-            area, index, dt_info = self._resolve_area(init)
+        # 启动初值和复位规则所需的区域独立于监控列表。
+        addresses = init_values.copy()
+        for rule in reset_rules or []:
+            addresses.append(rule["trigger"])
+            addresses.extend(rule.get("targets", []))
+        for item in addresses:
+            area, index, dt_info = self._resolve_area(item)
             key = (area, index)
-            needed_end = init["byte_offset"] + dt_info["size"]
+            needed_end = item["byte_offset"] + dt_info["size"]
             groups[key] = max(groups.get(key, 0), needed_end)
 
         for (area, index) in groups:
@@ -112,7 +117,6 @@ class PLCMonitor:
             data = bytearray(total_size)
             self.server.register_area(area, index, data)
             self._area_blocks[(area, index)] = data
-            self._snapshots[(area, index)] = bytearray(data)
             print(f"  [注册] {area_name}  大小: {total_size} 字节  (内部 index={index})")
 
         # Step 3.5: 应用启动初值（在保存快照之前，避免启动时触发变化事件）
@@ -120,6 +124,7 @@ class PLCMonitor:
             print("\n>>> 应用启动初值...")
             for init in init_values:
                 self._apply_init_value(init)
+        self._snapshots = {key: bytearray(data) for key, data in self._area_blocks.items()}
 
         # Step 4: 显示初始值
         self._print_initial_values()
@@ -143,7 +148,7 @@ class PLCMonitor:
             trig_area_key, trig_index, trig_dt_info = self._resolve_area(trig)
 
             targets = []
-            for tgt in rule["targets"]:
+            for tgt in other_reset_targets(rule):
                 tgt_area_key, tgt_index, tgt_dt_info = self._resolve_area(tgt)
                 targets.append({
                     "area_key": tgt_area_key,
@@ -166,6 +171,9 @@ class PLCMonitor:
                 "data_type": trig["data_type"].upper(),
                 "dt_info": trig_dt_info,
                 "condition": rule.get("condition", 1),
+                "self_reset": rule.get("self_reset", True),
+                "reset_delay_ms": rule.get("self_reset_delay_ms", 0),
+                "reset_due_ns": None,
                 "targets": targets,
                 "trigger_name": self._trigger_name(trig),
             })
@@ -174,8 +182,11 @@ class PLCMonitor:
         if parsed:
             print(f"\n>>> 复位规则: {len(parsed)} 条")
             for r in parsed:
-                tgt_names = [t["addr"] for t in r["targets"]]
-                print(f"  {r['trigger_name']} == {r['condition']} -> 复位 {', '.join(tgt_names)}")
+                actions = [f"写入 {t['addr']}" for t in r["targets"]]
+                if r["self_reset"]:
+                    actions.append(f"触发点清零（延时 {r['reset_delay_ms']} ms）")
+                summary = ", ".join(actions) or "无复位动作"
+                print(f"  {r['trigger_name']} == {r['condition']} -> {summary}")
 
     def _resolve_area(self, item: dict) -> tuple:
         """将配置中的 area 字符串解析为 (SrvArea, index, dt_info)"""
@@ -195,7 +206,7 @@ class PLCMonitor:
             trig["data_type"].upper(),
         )
 
-    def _check_reset_rules(self, area: int, index: int):
+    def _check_reset_rules(self, area: int, index: int, snapshot: bytearray):
         """检查当前内存区域是否有复位规则被触发"""
         data = self._area_blocks.get((area, index))
         if data is None:
@@ -205,10 +216,20 @@ class PLCMonitor:
             if rule["area_key"] != area or rule["index"] != index:
                 continue
 
-            current_val = rule["dt_info"]["decode"](
-                data, rule["byte_offset"], rule["bit_offset"]
-            )
+            decode = rule["dt_info"]["decode"]
+            offset = rule["byte_offset"]
+            bit_offset = rule["bit_offset"]
+            current_val = decode(data, offset, bit_offset)
             if current_val != rule["condition"]:
+                rule["reset_due_ns"] = None
+                continue
+
+            delay_ms = rule["reset_delay_ms"]
+            if not rule["self_reset"] or delay_ms:
+                # 等待期间或关闭自复位时，每次达到触发值只执行一次。
+                if decode(snapshot, offset, bit_offset) == current_val:
+                    continue
+            if not rule["self_reset"] and not rule["targets"]:
                 continue
 
             timestamp = datetime.now().strftime("%m-%d %H:%M:%S.%f")[:-3]
@@ -227,23 +248,49 @@ class PLCMonitor:
                 print(f"     V {msg}")
                 reset_msgs.append(msg)
 
-            rule["dt_info"]["encode"](data, rule["byte_offset"], rule["bit_offset"], 0)
-            self_reset_msg = f"{rule['trigger_name']} 自复位 -> 0"
-            print(f"     V {self_reset_msg}\n")
-            reset_msgs.append(self_reset_msg)
+            if rule["self_reset"]:
+                if delay_ms:
+                    rule["reset_due_ns"] = time.monotonic_ns() + delay_ms * 1_000_000
+                    msg = f"{rule['trigger_name']} 将在 {delay_ms} ms 后自复位"
+                else:
+                    msg = self._clear_trigger(rule, data)
+                print(f"     V {msg}")
+                reset_msgs.append(msg)
 
-            self._change_queue.put({
-                "timestamp": timestamp,
-                "area": "RESET",
-                "changes": [{
-                    "idx": -1,
-                    "addr": rule["trigger_name"],
-                    "name": f"复位: {rule['trigger_name']}",
-                    "old_str": str(rule["condition"]),
-                    "new_str": "0",
-                }],
-                "reset_msgs": reset_msgs,
-            })
+            self._queue_reset_log(timestamp, "复位触发!", reset_msgs)
+
+    def _clear_trigger(self, rule: dict, data: bytearray) -> str:
+        rule["dt_info"]["encode"](data, rule["byte_offset"], rule["bit_offset"], 0)
+        return f"{rule['trigger_name']} 自复位 -> 0"
+
+    def _check_delayed_resets(self):
+        now_ns = time.monotonic_ns()
+        for rule in self._reset_rules:
+            due_ns = rule["reset_due_ns"]
+            if due_ns is None or now_ns < due_ns:
+                continue
+            rule["reset_due_ns"] = None
+            area, index = rule["area_key"], rule["index"]
+            data = self._area_blocks[(area, index)]
+            self.server.lock_area(area, index)
+            try:
+                current_val = rule["dt_info"]["decode"](data, rule["byte_offset"], rule["bit_offset"])
+                if current_val != rule["condition"]:
+                    continue
+                msg = self._clear_trigger(rule, data)
+            finally:
+                self.server.unlock_area(area, index)
+            timestamp = datetime.now().strftime("%m-%d %H:%M:%S.%f")[:-3]
+            print(f"[{timestamp}] >>> {msg}")
+            self._queue_reset_log(timestamp, "触发点自复位", [msg])
+
+    def _queue_reset_log(self, timestamp: str, title: str, messages: list[str]):
+        self._change_queue.put({
+            "timestamp": timestamp,
+            "area": "RESET",
+            "reset_title": title,
+            "reset_msgs": messages,
+        })
 
     def _print_initial_values(self):
         """启动时打印每个监控项的初始值"""
@@ -267,6 +314,8 @@ class PLCMonitor:
     # 监控循环
     # ------------------------------------------------------------------
     def start(self):
+        for rule in self._reset_rules:
+            rule["reset_due_ns"] = None
         self._running = True
         self._thread = threading.Thread(target=self._poll_loop, daemon=True, name="PLC-Monitor")
         self._thread.start()
@@ -281,65 +330,69 @@ class PLCMonitor:
         """后台轮询：逐字节比较快照，发现变化后定位受影响的 item 并输出"""
         while self._running:
             time.sleep(self._interval)
+            if not self._running:
+                break
             try:
+                self._check_delayed_resets()
                 for (area, index), current in self._area_blocks.items():
                     snapshot = self._snapshots.get((area, index))
                     if snapshot is None:
                         continue
 
-                    changed_offsets: set[int] = set()
-                    length = min(len(snapshot), len(current))
-                    for i in range(length):
-                        if snapshot[i] != current[i]:
-                            changed_offsets.add(i)
+                    sampled = bytearray(current)
+                    changed_offsets = {i for i, (old, new) in enumerate(zip(snapshot, sampled))
+                                       if old != new}
 
                     if not changed_offsets:
                         continue
 
-                    affected = []
+                    changes = []
                     unmapped: set[int] = set(changed_offsets)
-                    for it in self._items:
-                        if it["area"] == area and it["index"] == index:
-                            item_range = set(range(it["byte_offset"], it["byte_offset"] + it["size"]))
-                            overlap = changed_offsets & item_range
-                            if overlap:
-                                affected.append(it)
-                                unmapped -= overlap
+                    for item_idx, it in enumerate(self._items):
+                        if it["area"] != area or it["index"] != index:
+                            continue
+                        offset = it["byte_offset"]
+                        overlap = changed_offsets.intersection(range(offset, offset + it["size"]))
+                        if not overlap:
+                            continue
+                        unmapped -= overlap
 
-                    if affected or unmapped:
+                        decode = it["dt_info"]["decode"]
+                        old_val = decode(snapshot, offset, it["bit_offset"])
+                        new_val = decode(sampled, offset, it["bit_offset"])
+                        if old_val == new_val:
+                            continue
+                        changes.append({
+                            "idx": item_idx,
+                            "addr": it["addr"],
+                            "name": it["name"],
+                            "old_val": old_val,
+                            "new_val": new_val,
+                            "old_str": it["dt_info"]["fmt_val"](old_val),
+                            "new_str": it["dt_info"]["fmt_val"](new_val),
+                        })
+
+                    if changes or unmapped:
                         area_label = {SrvArea.MK: "M", SrvArea.DB: "V"}.get(area, "?")
                         timestamp = datetime.now().strftime("%m-%d %H:%M:%S.%f")[:-3]
                         print(f"[{timestamp}] {area_label} 变化检测")
-                        changes = []
-                        for it in affected:
-                            old_val = self._decode_item_from_snapshot(it)
-                            new_val = self._decode_item(it)
-                            try:
-                                item_idx = self._items.index(it)
-                            except ValueError:
-                                item_idx = -1
-                            changes.append({
-                                "idx": item_idx,
-                                "addr": it["addr"],
-                                "name": it["name"],
-                                "old_val": old_val,
-                                "new_val": new_val,
-                                "old_str": it["dt_info"]["fmt_val"](old_val),
-                                "new_str": it["dt_info"]["fmt_val"](new_val),
-                            })
-                            print(f"  |- {it['addr']} ({it['name']}): {changes[-1]['old_str']} -> {changes[-1]['new_str']}")
+                        for change in changes:
+                            print(f"  |- {change['addr']} ({change['name']}): "
+                                  f"{change['old_str']} -> {change['new_str']}")
                         for off in sorted(unmapped):
-                            self._print_raw_change(area, off, current)
+                            self._print_raw_change(area, off, sampled)
+
+                    if changes:
                         self._change_queue.put({
                             "timestamp": timestamp,
                             "area": area_label,
                             "changes": changes,
                         })
 
-                    self._snapshots[(area, index)] = bytearray(current)
-                    self._check_reset_rules(area, index)
+                    self._snapshots[(area, index)] = sampled
+                    self._check_reset_rules(area, index, snapshot)
 
-                    if affected:
+                    if changes:
                         self._print_current_values(timestamp)
 
             except Exception as e:
@@ -350,12 +403,6 @@ class PLCMonitor:
     # ------------------------------------------------------------------
     def _decode_item(self, it: dict) -> any:
         data = self._area_blocks.get((it["area"], it["index"]))
-        if data is None:
-            return None
-        return it["dt_info"]["decode"](data, it["byte_offset"], it["bit_offset"])
-
-    def _decode_item_from_snapshot(self, it: dict) -> any:
-        data = self._snapshots.get((it["area"], it["index"]))
         if data is None:
             return None
         return it["dt_info"]["decode"](data, it["byte_offset"], it["bit_offset"])
