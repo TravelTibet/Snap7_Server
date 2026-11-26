@@ -18,7 +18,7 @@ from snap7.type import SrvArea
 from config import CONFIG_FILE, load_config
 from logger import export_log
 from plc_monitor import PLCMonitor
-from point_settings import PointSettingsDialog, ResetSettingsDialog
+from point_settings import InitialValueSettingsDialog, PointSettingsDialog, ResetSettingsDialog
 
 
 class MonitorGUI:
@@ -75,6 +75,7 @@ class MonitorGUI:
         self.export_btn.pack(side=tk.RIGHT, padx=12, pady=4)
 
         settings = (("自动复位", "reset_rules", ResetSettingsDialog),
+                    ("启动初值", "init_values", InitialValueSettingsDialog),
                     ("点位设置", "items", PointSettingsDialog))
         for title, key, dialog in settings:
             tk.Button(

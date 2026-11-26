@@ -1,16 +1,18 @@
-"""监控点位和自动复位设置窗口。"""
+"""监控点位、启动初值和自动复位设置窗口。"""
 
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
 
 from config import (
+    DATA_TYPE_INFO,
     is_trigger_clear,
     monitor_item_from_address,
     normalize_reset_rule,
     other_reset_targets,
     parse_plc_value,
     parse_siemens_address,
+    save_initial_values,
     save_monitor_items,
     save_reset_rules,
     siemens_addr,
@@ -171,6 +173,22 @@ class PointSettingsDialog(_ConfigListDialog):
         return _PointDialog(parent, item).result
 
 
+class InitialValueSettingsDialog(_ConfigListDialog):
+    dialog_title = "启动初值设置"
+    columns = (("address", "西门子地址", 170), ("type", "类型", 80), ("value", "初值", 240))
+    save_records = staticmethod(save_initial_values)
+
+    @staticmethod
+    def row_values(item):
+        data_type = item["data_type"].upper()
+        value = DATA_TYPE_INFO[data_type]["fmt_val"](item.get("value", 0))
+        return _address_with_db(item), data_type, value
+
+    @staticmethod
+    def edit_row(parent, item):
+        return _PointDialog(parent, item, subject="启动初值", value_label="初值").result
+
+
 class ResetSettingsDialog(_ConfigListDialog):
     dialog_title = "自动复位设置"
     columns = (("trigger", "触发地址", 170), ("condition", "触发值", 100),
@@ -199,7 +217,7 @@ class ResetSettingsDialog(_ConfigListDialog):
 
 
 class _AddressFields:
-    """监控点位、触发点和复位目标共用的地址输入。"""
+    """监控点位、启动初值、触发点和复位目标共用的地址输入。"""
 
     def __init__(self, master, item, start_row=0):
         self.address = tk.StringVar(master, value=_item_address(item) if item else "")
@@ -222,26 +240,27 @@ class _AddressFields:
 
 
 class _PointDialog(simpledialog.Dialog):
-    def __init__(self, parent, item=None, *, reset_target=False, trigger=None):
+    def __init__(self, parent, item=None, *, subject="点位", value_label=None, trigger=None):
         self.item = item or {}
-        self.reset_target = reset_target
+        self.value_label = value_label
         self.trigger = trigger
         action = "编辑" if item is not None else "新增"
-        subject = "复位目标" if reset_target else "点位"
         super().__init__(parent, title=f"{action}{subject}")
 
     def body(self, master):
         self.resizable(False, False)
-        self.fields = _AddressFields(master, self.item, start_row=0 if self.reset_target else 1)
-        if self.reset_target:
+        self.fields = _AddressFields(master, self.item, start_row=0 if self.value_label else 1)
+        hint = "例如 M0.4、MB1、VW2、VD150。V 区默认使用 DB 1。"
+        if self.value_label:
             self.value = tk.StringVar(self, value=str(int(self.item.get("value", 0))))
-            self.fields.add_entry(master, 2, "写入值", self.value)
+            self.fields.add_entry(master, 2, self.value_label, self.value)
             focus = self.fields.address_entry
+            hint += "\n数值支持十进制和 0x 开头的十六进制。"
         else:
             self.name = tk.StringVar(self, value=self.item.get("name", ""))
             focus = self.fields.add_entry(master, 0, "名称", self.name)
-        ttk.Label(master, text="例如 M0.4、MB1、VW2、VD150。V 区默认使用 DB 1。",
-                  wraplength=290).grid(row=3, column=0, columnspan=2, sticky=tk.W, padx=4, pady=4)
+        ttk.Label(master, text=hint, wraplength=290).grid(
+            row=3, column=0, columnspan=2, sticky=tk.W, padx=4, pady=4)
         return focus
 
     def buttonbox(self):
@@ -252,9 +271,9 @@ class _PointDialog(simpledialog.Dialog):
         address = self.fields.address.get()
         db = self.fields.db.get()
         try:
-            if self.reset_target:
+            if self.value_label:
                 edited = parse_siemens_address(address, db)
-                edited["value"] = parse_plc_value(self.value.get(), edited, "写入值")
+                edited["value"] = parse_plc_value(self.value.get(), edited, self.value_label)
                 if self.trigger is not None and is_trigger_clear(self.trigger, edited):
                     raise ValueError("触发点会自动清零，请在此处填写其他复位目标。")
             else:
@@ -316,7 +335,7 @@ class _ResetRuleDialog(simpledialog.Dialog):
                 trigger = parse_siemens_address(self.fields.address.get(), self.fields.db.get())
             except ValueError:
                 pass
-        return _PointDialog(parent, target, reset_target=True, trigger=trigger).result
+        return _PointDialog(parent, target, subject="复位目标", value_label="写入值", trigger=trigger).result
 
     def buttonbox(self):
         _dialog_buttons(self, "确定")

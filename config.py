@@ -180,6 +180,11 @@ def _validate_plc_value(value: int, address: dict, label: str):
         raise ValueError(f"{data_type} 的{label}必须是 0 到 {limit} 之间的整数。")
 
 
+def _validate_initial_value(item: dict):
+    _validate_address(item)
+    _validate_plc_value(item.get("value", 0), item, "初值")
+
+
 def _validate_reset_rule(rule: dict):
     if not isinstance(rule, dict) or not rule.get("trigger"):
         raise ValueError("每条复位规则都需要一个触发点。")
@@ -249,18 +254,11 @@ def load_config(path: Path) -> dict:
     for item in items:
         _validate_monitor_item(item)
 
-    # 校验 init_values（启动初值，结构同 reset targets）
-    for init in cfg.get("init_values", []):
-        area = init.get("area", "").upper()
-        if area not in ("M", "V"):
-            raise ValueError(f"无效的 init area '{init.get('area')}'，只支持 'M' 或 'V'")
-        if area == "V" and "db_number" not in init:
-            raise ValueError("V 区 init_value 必须包含 'db_number'")
-        dt = init.get("data_type", "").upper()
-        if dt not in DATA_TYPE_INFO:
-            raise ValueError(f"不支持的数据类型 '{dt}'，支持: {list(DATA_TYPE_INFO.keys())}")
-        if dt == "BIT" and "bit_offset" not in init:
-            raise ValueError(f"Bit 类型 init_value 必须包含 'bit_offset' (0~7)")
+    init_values = cfg.get("init_values", [])
+    if not isinstance(init_values, list):
+        raise ValueError("init_values 必须是启动初值列表。")
+    for init in init_values:
+        _validate_initial_value(init)
 
     rules = cfg.get("reset_rules", [])
     if not isinstance(rules, list):
@@ -276,6 +274,13 @@ def save_monitor_items(path: Path, items: list[dict], previous_items: list[dict]
     for item in items:
         _validate_monitor_item(item)
     _save_config_list(path, "items", items, previous_items, "点位")
+
+
+def save_initial_values(path: Path, values: list[dict], previous_values: list[dict]):
+    """保存启动初值，并保留文件中的其他配置。"""
+    for item in values:
+        _validate_initial_value(item)
+    _save_config_list(path, "init_values", values, previous_values, "启动初值")
 
 
 def save_reset_rules(path: Path, rules: list[dict], previous_rules: list[dict]):

@@ -42,7 +42,15 @@ python main.py --console # 控制台模式
 
 地址可以直接填写 `M0.4`、`MB1`、`MW2`、`MD4`，或者对应的 V 区地址 `V0.4`、`VB1`、`VW2`、`VD4`。程序从地址自动识别 BIT、BYTE、WORD、DWORD 类型，BIT 的位偏移可填 0 到 7。V 区默认使用 DB 1，也可指定其他 DB。比如要监控定量计数预设值，可以填写 `VD150`，DB 编号填 `1`。
 
-源码运行时会保存到项目目录的 `monitor_config.json`，打包运行时会保存到 `.exe` 同目录的配置文件。监听 IP、端口和启动初值可在该配置文件中设置。
+源码运行时会保存到项目目录的 `monitor_config.json`，打包运行时会保存到 `.exe` 同目录的配置文件。监听 IP 和端口可在该配置文件中设置。
+
+## 在图形界面设置启动初值
+
+1. 在主窗口右上角点击 **启动初值**，查看已配置的初值。可以新增、编辑或删除记录。
+2. 填写西门子地址和初值。例如将 `M0.4` 设为 `1`，或将 DB 1 的 `VD150` 设为 `1000`。BIT 初值可填 `0` 或 `1`，数值支持十进制和 `0x` 开头的十六进制。
+3. 点击 **确定** 返回列表，再点击 **保存**。设置会写入 `monitor_config.json` 的 `init_values`，**重启程序时写入模拟内存**。
+
+启动初值可以配置到未加入监控列表的地址。若多条记录覆盖同一地址，程序按列表顺序写入，后写入的值会覆盖重叠部分。
 
 ## 在图形界面设置自动复位
 
@@ -64,7 +72,7 @@ Snap7 Server/
 ├── config.py              # 配置加载、数据类型定义、西门子寻址
 ├── plc_monitor.py         # PLCMonitor - 内存监控、快照对比、复位规则
 ├── gui.py                 # MonitorGUI - tkinter 图形界面
-├── point_settings.py      # 监控点位和自动复位设置窗口
+├── point_settings.py      # 监控点位、启动初值和自动复位设置窗口
 ├── logger.py              # 日志导出工具
 ├── monitor_config.json    # 监控配置文件
 └── README.md
@@ -78,7 +86,7 @@ Snap7 Server/
 | `config.py`      | 数据类型编解码、西门子地址转换、配置读写 |
 | `plc_monitor.py` | `PLCMonitor` 类：注册内存块、后台轮询、快照比较、复位规则                                         |
 | `gui.py`         | `MonitorGUI` 类：tkinter 窗口、变量表格、日志显示、导出按钮                                    |
-| `point_settings.py` | 点位列表、复位规则列表和地址编辑窗口 |
+| `point_settings.py` | 监控点位、启动初值和复位规则的设置窗口 |
 | `logger.py`      | `export_log()` 函数将日志写入用户选择的文件 |
 
 ## PLC IP 设置
