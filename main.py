@@ -7,6 +7,7 @@
 Snap7 服务器主入口 - 配置文件驱动的 PLC 内存监控。
 """
 
+import argparse
 import sys
 import time
 import traceback
@@ -14,11 +15,17 @@ from pathlib import Path
 
 from snap7 import Server
 
+from awl_program import AwlError
 from config import CONFIG_FILE, load_config, siemens_addr
 from plc_monitor import PLCMonitor
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Snap7 PLC 模拟器")
+    parser.add_argument("--console", action="store_true", help="使用控制台模式")
+    parser.add_argument("--awl", type=Path, help="启动时导入并执行 Micro/WIN AWL 文件")
+    args = parser.parse_args()
+
     print("=" * 60)
     print("  Snap7 Server - PLC 内存监控 (配置文件驱动)")
     print("=" * 60)
@@ -45,6 +52,11 @@ def main():
                                  init_values=cfg.get("init_values", []),
                                  reset_rules=reset_rules)
     monitor.setup_reset_rules(reset_rules)
+    if args.awl is not None:
+        try:
+            monitor.load_awl(args.awl)
+        except (OSError, AwlError) as exc:
+            parser.error(str(exc))
 
     plc_ip = cfg.get("plc_ip", "0.0.0.0")
     plc_port = cfg.get("plc_port", 102)
@@ -56,8 +68,11 @@ def main():
         return
 
     monitor.start()
+    if args.awl is not None:
+        monitor.awl.run()
+        print(f"[AWL] 执行 {args.awl.name}")
 
-    if "--console" in sys.argv:
+    if args.console:
         print("按 Ctrl+C 停止服务器...\n")
         try:
             while True:

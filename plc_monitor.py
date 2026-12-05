@@ -9,12 +9,19 @@ PLC 内存区域监控器 - 轮询比较快照，检测变化，处理复位规�
 import queue
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 
 from snap7 import Server
 from snap7.type import SrvArea
 
-from config import DATA_TYPE_INFO, other_reset_targets, siemens_addr
+from awl_program import AREA_SIZES, load_awl
+from awl_runner import AwlRunner
+from config import DATA_TYPE_INFO, other_reset_targets, parse_plc_value, siemens_addr
+
+
+AWL_AREAS = {"I": (SrvArea.PE, 0), "Q": (SrvArea.PA, 0), "M": (SrvArea.MK, 0), "V": (SrvArea.DB, 1)}
+AREA_LABELS = {SrvArea.PE: "I", SrvArea.PA: "Q", SrvArea.MK: "M", SrvArea.DB: "V"}
 
 
 class PLCMonitor:
@@ -29,7 +36,10 @@ class PLCMonitor:
         self._reset_rules: list[dict] = []    # 复位规则
         self._change_queue: queue.Queue = queue.Queue()  # GUI 用：变化事件队列
         self._running = False
+        self._poll_wake = threading.Event()
         self._thread: threading.Thread | None = None
+        self._reset_lock = threading.Lock()
+        self.awl = AwlRunner(self._locked_awl_area)
 
     @property
     def items(self) -> list[dict]:
@@ -44,6 +54,32 @@ class PLCMonitor:
         if 0 <= idx < len(self._items):
             return self._decode_item(self._items[idx])
         return None
+
+    def set_item_value(self, idx: int, text: str):
+        """将界面输入的值写入监控点位，并唤醒轮询线程。"""
+        if not 0 <= idx < len(self._items):
+            raise ValueError("监控点位不存在。")
+        item = self._items[idx]
+        value = parse_plc_value(text, item, "新值")
+        with self._locked_area(item["area"], item["index"]) as data:
+            item["dt_info"]["encode"](data, item["byte_offset"], item["bit_offset"], value)
+        self._poll_wake.set()
+
+    @contextmanager
+    def _locked_area(self, area: SrvArea, index: int):
+        self.server.lock_area(area, index)
+        try:
+            yield self._area_blocks[(area, index)]
+        finally:
+            self.server.unlock_area(area, index)
+
+    def _locked_awl_area(self, area):
+        return self._locked_area(*AWL_AREAS[area])
+
+    def load_awl(self, path):
+        program = load_awl(path)
+        with self._reset_lock:
+            self.awl.load(program)
 
     # ------------------------------------------------------------------
     # 注册阶段
@@ -104,6 +140,10 @@ class PLCMonitor:
             needed_end = item["byte_offset"] + dt_info["size"]
             groups[key] = max(groups.get(key, 0), needed_end)
 
+        # Fixed process images allow importing AWL while Snap7 clients stay connected.
+        for name, key in AWL_AREAS.items():
+            groups[key] = max(groups.get(key, 0), AREA_SIZES[name])
+
         for (area, index) in groups:
             if area == SrvArea.MK and m_size > 0:
                 groups[(area, index)] = max(groups[(area, index)], m_size)
@@ -113,7 +153,7 @@ class PLCMonitor:
         # Step 3: 注册内存块
         print("\n>>> 注册内存区域...")
         for (area, index), total_size in groups.items():
-            area_name = {SrvArea.MK: "M", SrvArea.DB: "V"}.get(area, "?")
+            area_name = AREA_LABELS[area]
             data = bytearray(total_size)
             self.server.register_area(area, index, data)
             self._area_blocks[(area, index)] = data
@@ -236,13 +276,14 @@ class PLCMonitor:
             print(f"[{timestamp}] >>> 复位触发: {rule['trigger_name']} == {rule['condition']}")
             reset_msgs = []
             for tgt in rule["targets"]:
-                tgt_data = self._area_blocks.get((tgt["area_key"], tgt["index"]))
-                if tgt_data is None:
+                target_key = (tgt["area_key"], tgt["index"])
+                if target_key not in self._area_blocks:
                     msg = f"X {tgt['addr']}: 目标区域未注册"
                     print(f"     {msg}")
                     reset_msgs.append(msg)
                     continue
-                tgt["dt_info"]["encode"](tgt_data, tgt["byte_offset"], tgt["bit_offset"], tgt["value"])
+                with self._locked_area(*target_key) as tgt_data:
+                    tgt["dt_info"]["encode"](tgt_data, tgt["byte_offset"], tgt["bit_offset"], tgt["value"])
                 formatted = tgt["dt_info"]["fmt_val"](tgt["value"])
                 msg = f"{tgt['addr']} -> {formatted}"
                 print(f"     V {msg}")
@@ -253,7 +294,8 @@ class PLCMonitor:
                     rule["reset_due_ns"] = time.monotonic_ns() + delay_ms * 1_000_000
                     msg = f"{rule['trigger_name']} 将在 {delay_ms} ms 后自复位"
                 else:
-                    msg = self._clear_trigger(rule, data)
+                    with self._locked_area(area, index) as trigger_data:
+                        msg = self._clear_trigger(rule, trigger_data)
                 print(f"     V {msg}")
                 reset_msgs.append(msg)
 
@@ -271,15 +313,11 @@ class PLCMonitor:
                 continue
             rule["reset_due_ns"] = None
             area, index = rule["area_key"], rule["index"]
-            data = self._area_blocks[(area, index)]
-            self.server.lock_area(area, index)
-            try:
+            with self._locked_area(area, index) as data:
                 current_val = rule["dt_info"]["decode"](data, rule["byte_offset"], rule["bit_offset"])
                 if current_val != rule["condition"]:
                     continue
                 msg = self._clear_trigger(rule, data)
-            finally:
-                self.server.unlock_area(area, index)
             timestamp = datetime.now().strftime("%m-%d %H:%M:%S.%f")[:-3]
             print(f"[{timestamp}] >>> {msg}")
             self._queue_reset_log(timestamp, "触发点自复位", [msg])
@@ -316,30 +354,40 @@ class PLCMonitor:
     def start(self):
         for rule in self._reset_rules:
             rule["reset_due_ns"] = None
+        self._poll_wake.clear()
         self._running = True
         self._thread = threading.Thread(target=self._poll_loop, daemon=True, name="PLC-Monitor")
         self._thread.start()
+        self.awl.start()
         print(f"\n[监控] 已启动，轮询间隔 {self._interval}s，检测到变化将自动输出。\n")
 
     def stop(self):
+        self.awl.close()
         self._running = False
+        self._poll_wake.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
     def _poll_loop(self):
         """后台轮询：逐字节比较快照，发现变化后定位受影响的 item 并输出"""
         while self._running:
-            time.sleep(self._interval)
+            self._poll_wake.wait(self._interval)
+            self._poll_wake.clear()
             if not self._running:
                 break
             try:
-                self._check_delayed_resets()
-                for (area, index), current in self._area_blocks.items():
+                with self._reset_lock:
+                    if not self.awl.loaded:
+                        self._check_delayed_resets()
+                for area, index in self._area_blocks:
+                    if area in (SrvArea.PE, SrvArea.PA):
+                        continue
                     snapshot = self._snapshots.get((area, index))
                     if snapshot is None:
                         continue
 
-                    sampled = bytearray(current)
+                    with self._locked_area(area, index) as current:
+                        sampled = current.copy()
                     changed_offsets = {i for i, (old, new) in enumerate(zip(snapshot, sampled))
                                        if old != new}
 
@@ -372,8 +420,10 @@ class PLCMonitor:
                             "new_str": it["dt_info"]["fmt_val"](new_val),
                         })
 
+                    if self.awl.loaded and (area, index) in AWL_AREAS.values():
+                        unmapped.clear()
                     if changes or unmapped:
-                        area_label = {SrvArea.MK: "M", SrvArea.DB: "V"}.get(area, "?")
+                        area_label = AREA_LABELS[area]
                         timestamp = datetime.now().strftime("%m-%d %H:%M:%S.%f")[:-3]
                         print(f"[{timestamp}] {area_label} 变化检测")
                         for change in changes:
@@ -390,7 +440,9 @@ class PLCMonitor:
                         })
 
                     self._snapshots[(area, index)] = sampled
-                    self._check_reset_rules(area, index, snapshot)
+                    with self._reset_lock:
+                        if not self.awl.loaded:
+                            self._check_reset_rules(area, index, snapshot)
 
                     if changes:
                         self._print_current_values(timestamp)
@@ -402,10 +454,11 @@ class PLCMonitor:
     # 辅助方法
     # ------------------------------------------------------------------
     def _decode_item(self, it: dict) -> any:
-        data = self._area_blocks.get((it["area"], it["index"]))
-        if data is None:
+        key = (it["area"], it["index"])
+        if key not in self._area_blocks:
             return None
-        return it["dt_info"]["decode"](data, it["byte_offset"], it["bit_offset"])
+        with self._locked_area(*key) as data:
+            return it["dt_info"]["decode"](data, it["byte_offset"], it["bit_offset"])
 
     def _print_raw_change(self, area: int, off: int, current: bytearray):
         prefix = "M" if area == SrvArea.MK else "V"

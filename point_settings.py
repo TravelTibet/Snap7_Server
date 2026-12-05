@@ -4,6 +4,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
 
+from snap7.type import SrvArea
+
 from config import (
     DATA_TYPE_INFO,
     is_trigger_clear,
@@ -18,6 +20,7 @@ from config import (
     siemens_addr,
     validate_self_reset_delay,
 )
+from plc_monitor import PLCMonitor
 
 
 def _item_address(item: dict) -> str:
@@ -171,6 +174,44 @@ class PointSettingsDialog(_ConfigListDialog):
     @staticmethod
     def edit_row(parent, item):
         return _PointDialog(parent, item).result
+
+
+class PointValueDialog(simpledialog.Dialog):
+    """写入运行中的模拟 PLC 点位。"""
+
+    def __init__(self, parent: tk.Misc, monitor: PLCMonitor, index: int):
+        self.monitor = monitor
+        self.index = index
+        super().__init__(parent, title="修改当前值")
+
+    def body(self, master):
+        self.resizable(False, False)
+        item = self.monitor.items[self.index]
+        address = item["addr"]
+        if item["area"] == SrvArea.DB:
+            address += f" (DB {item['index']})"
+        ttk.Label(master, text=f"{item['name']} · {address} · {item['data_type']}",
+                  wraplength=320).grid(row=0, column=0, columnspan=2, sticky=tk.W, padx=4, pady=4)
+
+        current = self.monitor.get_item_value(self.index)
+        self.value = tk.StringVar(self, value="" if current is None else str(int(current)))
+        entry = _AddressFields.add_entry(master, 1, "新值", self.value)
+        entry.selection_range(0, tk.END)
+        ttk.Label(master, text="数值支持十进制和 0x 开头的十六进制。",
+                  wraplength=320).grid(row=2, column=0, columnspan=2, sticky=tk.W, padx=4, pady=4)
+        return entry
+
+    def buttonbox(self):
+        _dialog_buttons(self, "写入")
+        self.bind("<Return>", self.ok)
+
+    def validate(self):
+        try:
+            self.monitor.set_item_value(self.index, self.value.get())
+        except (ValueError, RuntimeError) as exc:
+            messagebox.showerror("写入失败", str(exc), parent=self)
+            return False
+        return True
 
 
 class InitialValueSettingsDialog(_ConfigListDialog):

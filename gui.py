@@ -15,10 +15,11 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from snap7.type import SrvArea
 
+from awl_window import AwlWindow
 from config import CONFIG_FILE, load_config
 from logger import export_log
 from plc_monitor import PLCMonitor
-from point_settings import InitialValueSettingsDialog, PointSettingsDialog, ResetSettingsDialog
+from point_settings import InitialValueSettingsDialog, PointSettingsDialog, PointValueDialog, ResetSettingsDialog
 
 
 class MonitorGUI:
@@ -38,6 +39,7 @@ class MonitorGUI:
         self.config_path = config_path
         self._running = True
         self._poll_after_id: str | None = None
+        self._awl_window: AwlWindow | None = None
         self._log_lines: list[str] = []
         documents = Path.home() / "Documents"
         self._log_export_dir = documents if documents.is_dir() else documents.parent
@@ -68,6 +70,12 @@ class MonitorGUI:
         self.var_count_label.pack(side=tk.LEFT, padx=8, pady=6)
         self.var_count_label.config(text=f"监控变量: {len(self.monitor.items)}")
 
+        tk.Button(
+            top_frame, text="AWL 仿真", fg=self.COLOR_BG, bg=self.COLOR_ACCENT,
+            font=("Consolas", 9, "bold"), relief=tk.FLAT, padx=8, pady=2,
+            command=self._open_awl, cursor="hand2"
+        ).pack(side=tk.LEFT, padx=6, pady=4)
+
         self.export_btn = tk.Button(
             top_frame, text="导出日志", fg=self.COLOR_BG, bg=self.COLOR_ACCENT,
             font=("Consolas", 9, "bold"), relief=tk.FLAT, padx=8, pady=2,
@@ -84,13 +92,21 @@ class MonitorGUI:
                 command=partial(self._open_settings, title, key, dialog), cursor="hand2"
             ).pack(side=tk.RIGHT, padx=(6, 0), pady=4)
 
+        self.edit_value_btn = tk.Button(
+            top_frame, text="修改值", fg=self.COLOR_BG, bg=self.COLOR_GREEN,
+            font=("Consolas", 9, "bold"), relief=tk.FLAT, padx=8, pady=2, state=tk.DISABLED,
+            command=self._on_edit_value, cursor="hand2")
+        self.edit_value_btn.pack(side=tk.RIGHT, padx=(6, 0), pady=4)
+
         # ---- 中间：变量表格 ----
         table_frame = tk.Frame(self.root, bg=self.COLOR_BG)
         table_frame.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
         columns = ("name", "addr", "db", "type", "value")
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings",
-                                 height=12, selectmode="none")
+                                 height=12, selectmode="browse")
+        self.tree.bind("<<TreeviewSelect>>", self._update_edit_value_button)
+        self.tree.bind("<Double-1>", self._on_value_double_click)
 
         style = ttk.Style()
         style.theme_use("clam")
@@ -226,6 +242,28 @@ class MonitorGUI:
         self.log_text.see(tk.END)
         self.log_text.configure(state=tk.DISABLED)
 
+    def _update_edit_value_button(self, event):
+        state = tk.NORMAL if self.tree.selection() else tk.DISABLED
+        self.edit_value_btn.configure(state=state)
+
+    def _on_value_double_click(self, event):
+        row = self.tree.identify_row(event.y)
+        if row:
+            self.tree.selection_set(row)
+            self._on_edit_value()
+
+    def _on_edit_value(self):
+        selection = self.tree.selection()
+        if selection:
+            PointValueDialog(self.root, self.monitor, self.tree.index(selection[0]))
+
+    def _open_awl(self):
+        if self._awl_window is None or not self._awl_window.winfo_exists():
+            self._awl_window = AwlWindow(self.root, self.monitor)
+        else:
+            self._awl_window.deiconify()
+            self._awl_window.lift()
+
     def _open_settings(self, title, key, dialog):
         try:
             records = load_config(self.config_path).get(key, [])
@@ -275,6 +313,8 @@ class MonitorGUI:
         if self._poll_after_id is not None:
             self.root.after_cancel(self._poll_after_id)
             self._poll_after_id = None
+        if self._awl_window is not None and self._awl_window.winfo_exists():
+            self._awl_window.close()
         self.root.destroy()
 
     def stop(self):
